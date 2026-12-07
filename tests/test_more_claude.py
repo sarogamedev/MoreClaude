@@ -249,13 +249,36 @@ class BuildTests(EngineTestCase):
                               f"{self.plist_value(bundle, 'CFBundleName')} Helper.app")
         self.assertTrue(os.path.isdir(helper), "helper app path no longer resolves")
 
-    def test_icon_is_converted_and_installed(self):
+    def make_test_icon(self):
         icon = os.path.join(self.root, "icon.png")
         subprocess.run(["sips", "-s", "format", "png", "--resampleHeightWidth", "64", "64",
                         "/System/Library/CoreServices/DefaultDesktop.heic", "--out", icon],
                        capture_output=True)
         if not os.path.exists(icon):
             self.skipTest("no source image available to build a test icon")
+        return icon
+
+    def test_icon_is_compiled_into_an_asset_catalog(self):
+        """macOS 26 puts a plain .icns on a gray tile; a catalog icon built
+        from a .icon file fills the whole shape."""
+        if subprocess.run(["xcrun", "--find", "actool"],
+                          capture_output=True).returncode != 0:
+            self.skipTest("actool (Xcode) is not installed")
+        icon = self.make_test_icon()
+        self.engine("add", "--id", "work", "--name", "Claude Work", "--icon", icon)
+        bundle = self.bundle("Claude Work")
+        resources = os.path.join(bundle, "Contents", "Resources")
+        self.assertTrue(os.path.exists(os.path.join(resources, "Assets.car")))
+        self.assertTrue(os.path.exists(os.path.join(resources, "ProfileIcon.icns")))
+        self.assertEqual(self.plist_value(bundle, "CFBundleIconFile"), "ProfileIcon")
+        self.assertEqual(self.plist_value(bundle, "CFBundleIconName"), "ProfileIcon")
+        self.assert_signature_valid(bundle)
+
+    def test_icon_falls_back_to_icns_without_actool(self):
+        icon = self.make_test_icon()
+        original = mc.compile_layered_icon
+        mc.compile_layered_icon = lambda path, workdir: None
+        self.addCleanup(setattr, mc, "compile_layered_icon", original)
         self.engine("add", "--id", "work", "--name", "Claude Work", "--icon", icon)
         bundle = self.bundle("Claude Work")
         self.assertTrue(os.path.exists(

@@ -136,6 +136,11 @@ work on the same files — just avoid both editing the same file at once.
   `codesign --verify --strict --deep`, launches, and writes to its own data
   directory. If a background rebuild doesn't fire, check
   `~/Library/Logs/MoreClaude/watcher.log`.
+- **Custom icons on macOS 26+**: macOS puts a plain `.icns` on a gray
+  rounded tile. If full Xcode is installed (for `actool`), the icon is
+  compiled into an asset catalog instead and fills the whole shape — use
+  square, edge-to-edge artwork with no margin, since macOS applies the
+  rounded mask. Without Xcode it falls back to the plain `.icns`.
 - **A profile's menu bar still says "Claude"**, not the profile name.
   `CFBundleName` has to keep its original value or Electron can't find its
   helper processes; the Dock, app switcher and Finder all show the profile

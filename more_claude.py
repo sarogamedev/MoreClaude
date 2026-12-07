@@ -284,6 +284,49 @@ def ensure_icns(path, workdir):
     return out_icns
 
 
+def compile_layered_icon(path, workdir):
+    """Build an asset-catalog icon so macOS 26+ draws it edge to edge.
+
+    macOS 26 shrinks a plain .icns onto a gray rounded tile; only an icon
+    compiled from an Icon Composer (.icon) file fills the whole shape. The
+    image is wrapped as a one-layer .icon and compiled with actool, which
+    ships with Xcode, not the Command Line Tools.
+
+    Returns (Assets.car, .icns) paths, or None if actool is unavailable or
+    fails, so the caller can fall back to the plain .icns."""
+    if not os.path.isfile(path):
+        raise BuildError(f"icon not found: {path}")
+    if subprocess.run(["xcrun", "--find", "actool"],
+                      capture_output=True).returncode != 0:
+        return None
+
+    icon_dir = os.path.join(workdir, "ProfileIcon.icon")
+    os.makedirs(os.path.join(icon_dir, "Assets"))
+    art = os.path.join(icon_dir, "Assets", "art.png")
+    run(["sips", "-s", "format", "png", "-z", "1024", "1024", path, "--out", art],
+        capture_output=True)
+    with open(os.path.join(icon_dir, "icon.json"), "w") as f:
+        json.dump({
+            "groups": [{"layers": [{"image-name": "art.png", "name": "art"}]}],
+            "supported-platforms": {"squares": "shared"},
+        }, f)
+
+    out_dir = os.path.join(workdir, "compiled")
+    os.makedirs(out_dir)
+    r = run(["xcrun", "actool", icon_dir, "--compile", out_dir,
+             "--platform", "macosx", "--minimum-deployment-target", "13.0",
+             "--app-icon", "ProfileIcon",
+             "--output-partial-info-plist", os.path.join(workdir, "partial.plist")],
+            check=False, capture_output=True, text=True)
+    car = os.path.join(out_dir, "Assets.car")
+    icns = os.path.join(out_dir, "ProfileIcon.icns")
+    if r.returncode != 0 or not (os.path.isfile(car) and os.path.isfile(icns)):
+        print(f"!! actool couldn't build a layered icon; using a plain .icns "
+              f"instead.\n{r.stdout}{r.stderr}")
+        return None
+    return car, icns
+
+
 # ----------------------------------------------------------------- signing
 
 # Entitlements that name a specific Apple Developer team. An ad-hoc signature
@@ -509,14 +552,25 @@ def _build_profile(cfg, prof, force):
         plist_set(info_plist, "CFBundleDisplayName", prof["name"])
 
         if prof.get("icon"):
-            icns_path = ensure_icns(expand(prof["icon"]), workdir)
             resources = os.path.join(staging, "Contents", "Resources")
             os.makedirs(resources, exist_ok=True)
             target_icon = os.path.join(resources, "ProfileIcon.icns")
-            shutil.copyfile(icns_path, target_icon)
-            plist_set(info_plist, "CFBundleIconFile", "ProfileIcon")
-            # Remove any newer icon-name key so it doesn't override our file.
-            plist_delete(info_plist, "CFBundleIconName")
+            layered = compile_layered_icon(expand(prof["icon"]), workdir)
+            if layered:
+                car_path, icns_path = layered
+                # Replaces the master's catalog, which holds Claude's own icon
+                # (it would otherwise win via CFBundleIconName) and a few
+                # images nothing else in the bundle references by name.
+                shutil.copyfile(car_path, os.path.join(resources, "Assets.car"))
+                shutil.copyfile(icns_path, target_icon)
+                plist_set(info_plist, "CFBundleIconFile", "ProfileIcon")
+                plist_set(info_plist, "CFBundleIconName", "ProfileIcon")
+            else:
+                icns_path = ensure_icns(expand(prof["icon"]), workdir)
+                shutil.copyfile(icns_path, target_icon)
+                plist_set(info_plist, "CFBundleIconFile", "ProfileIcon")
+                # Remove any newer icon-name key so it doesn't override our file.
+                plist_delete(info_plist, "CFBundleIconName")
 
         # Pin every launch to this profile's own data directory by adding a
         # launcher alongside the real binary and pointing CFBundleExecutable
